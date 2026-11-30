@@ -33,7 +33,7 @@ the simulator with \code{infectious_period = "viral"}).}
 \item{infection_lag}{\code{NULL} (default): infection is dated from the Stage 1 \code{tinc}
 (\code{max(min_incub_days, round(tinc))} days before the first positive; \code{tinc} is only weakly
 identified, so this is largely prior-driven). A number: infection is dated this many days
-(at least 1) before the \strong{first infectious day} instead, i.e. the known time from infection to
+(at least 0; 0 puts the infection on the first infectious day) before the \strong{first infectious day} instead, i.e. the known time from infection to
 detectable virus is used and the infectious start (which the samples do inform) sets the date.}
 }
 \value{

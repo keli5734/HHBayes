@@ -64,7 +64,7 @@ kinetics_curve <- function(s, cp, vl_type) {
 #' @param infection_lag \code{NULL} (default): infection is dated from the Stage 1 \code{tinc}
 #'   (\code{max(min_incub_days, round(tinc))} days before the first positive; \code{tinc} is only weakly
 #'   identified, so this is largely prior-driven). A number: infection is dated this many days
-#'   (at least 1) before the \strong{first infectious day} instead, i.e. the known time from infection to
+#'   (at least 0; 0 puts the infection on the first infectious day) before the \strong{first infectious day} instead, i.e. the known time from infection to
 #'   detectable virus is used and the infectious start (which the samples do inform) sets the date.
 #' @return list(infection, start, end), days relative to the first positive.
 #' @export
@@ -89,7 +89,7 @@ infectious_window_from_curve <- function(cp, tinc, vl_type, lod, last_pos = 0,
     inf_rel <- -max(min_incub_days, round(tinc))
     start <- min(max(start, inf_rel + 1), 0)  # infectious from at least the day after infection
   } else {
-    inf_rel <- start - max(1, round(infection_lag))   # infection a known lag before the first infectious day
+    inf_rel <- start - max(0, round(infection_lag))   # infection a known lag before the first infectious day (0 = on that day)
   }
   end   <- max(min(end_c, upper_ok), last_pos)  # include the last positive
   list(infection = inf_rel, start = start, end = end)
@@ -385,19 +385,46 @@ summarize_kinetics <- function(kin_fit, probs = c(0.025, 0.5, 0.975)) {
 #' @param min_incub_days Minimum days between infection and the first positive (default 1, which
 #'   matches the simulator with \code{infectious_period = "viral"}).
 #' @param infection_lag \code{NULL} (default): infection is dated from the Stage 1 \code{tinc}. A number, or
-#'   a vector named by group (role): infection is dated this many days before the first infectious day
-#'   (the known time from infection to detectable virus, from outside information such as challenge
-#'   studies). See \code{infectious_window_from_curve()}.
-#' @param infection_lag_sd Standard deviation (days) of normal noise added to the lag in every episode and
-#'   draw, so that uncertainty about the lag is carried into Stage 2 (default 0 = fixed lag).
+#'   a vector named by group (role): the (prior) mean time in days from infection to the first infectious
+#'   (detectable) day, from outside information such as challenge studies. Infection is dated this many days
+#'   before the first infectious day, which the samples and tests do inform. See
+#'   \code{infectious_window_from_curve()}.
+#' @param infection_lag_sd Standard deviation (days) of the uncertainty about the group's mean lag; a number or
+#'   a vector named by group (default 0 = lag known exactly). A mean lag is drawn from a normal distribution
+#'   (truncated below at \code{infection_lag_min}) ONCE per call, i.e. once per Stage 1 draw, and is shared by
+#'   all episodes of the group, so that this uncertainty reaches Stage 2 as population-level uncertainty and
+#'   does not average out across episodes.
+#' @param infection_lag_ind_sd Standard deviation (days) of episode-to-episode variation of the lag around the
+#'   group's mean lag (default 0).
+#' @param infection_lag_min Smallest lag allowed in days (default 0, which puts the infection on the first
+#'   infectious day; use 1 for a biological lag, because the infection day itself is never infectious).
 #' @return list(episode_timelines, episode_curves).
 #' @export
 kinetics_draw_to_timelines <- function(kin_fit, draw, ex = NULL, min_incub_days = 1,
-                                       infection_lag = NULL, infection_lag_sd = 0) {
+                                       infection_lag = NULL, infection_lag_sd = 0,
+                                       infection_lag_ind_sd = 0, infection_lag_min = 0) {
   kd <- kin_fit$data
   if (is.null(ex)) ex <- kinetics_extract(kin_fit)
   if (draw < 1 || draw > dim(ex$cp)[1]) stop("draw must be between 1 and ", dim(ex$cp)[1])
   eps <- kd$episodes
+
+  lag_by_group <- NULL                       # lag prior: one mean lag per group, drawn once for this Stage 1 draw
+  if (!is.null(infection_lag)) {
+    pick <- function(x, g, what) {
+      v <- if (!is.null(names(x))) unname(x[g]) else x[1]
+      if (length(v) != 1 || is.na(v))
+        stop(what, " has no value for group '", g, "'; give a single number or a vector named by group.")
+      v
+    }
+    rtnorm_lower <- function(m, s, lower) {  # normal(m, s) truncated below at `lower`
+      if (s <= 0) return(m)
+      p0 <- stats::pnorm((lower - m) / s)
+      m + s * stats::qnorm(stats::runif(1, min(p0, 1 - 1e-12), 1))
+    }
+    lag_by_group <- vapply(as.character(kd$group_levels), function(g)
+      rtnorm_lower(pick(infection_lag, g, "infection_lag"), pick(infection_lag_sd, g, "infection_lag_sd"),
+                   infection_lag_min - 0.5), numeric(1))
+  }
 
   tl <- vector("list", nrow(eps)); cv <- vector("list", nrow(eps))
   for (r in seq_len(nrow(eps))) {
@@ -412,11 +439,10 @@ kinetics_draw_to_timelines <- function(kin_fit, draw, ex = NULL, min_incub_days 
     prev_rel <- if (is.na(e$prev_neg_date)) NA else as.numeric(e$prev_neg_date - e$first_pos_date)
     next_rel <- if (is.na(e$next_neg_date)) NA else as.numeric(e$next_neg_date - e$first_pos_date)
     lag_e <- NULL
-    if (!is.null(infection_lag)) {
-      lag_e <- if (!is.null(names(infection_lag))) unname(infection_lag[as.character(e$group)]) else infection_lag[1]
-      if (length(lag_e) != 1 || is.na(lag_e))
-        stop("infection_lag has no value for group '", e$group, "'; give a single number or a vector named by group.")
-      if (infection_lag_sd > 0) lag_e <- lag_e + stats::rnorm(1, 0, infection_lag_sd)
+    if (!is.null(lag_by_group)) {
+      lag_e <- lag_by_group[[as.character(e$group)]]
+      if (infection_lag_ind_sd > 0) lag_e <- lag_e + stats::rnorm(1, 0, infection_lag_ind_sd)
+      lag_e <- max(infection_lag_min, round(lag_e))
     }
     w <- infectious_window_from_curve(cp, tinc, kd$vl_type, kd$lod, last_rel, prev_rel, next_rel,
                                       min_incub_days, infection_lag = lag_e)

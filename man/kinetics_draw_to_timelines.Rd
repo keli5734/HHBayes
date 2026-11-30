@@ -10,7 +10,9 @@ kinetics_draw_to_timelines(
   ex = NULL,
   min_incub_days = 1,
   infection_lag = NULL,
-  infection_lag_sd = 0
+  infection_lag_sd = 0,
+  infection_lag_ind_sd = 0,
+  infection_lag_min = 0
 )
 }
 \arguments{
@@ -24,12 +26,22 @@ kinetics_draw_to_timelines(
 matches the simulator with \code{infectious_period = "viral"}).}
 
 \item{infection_lag}{\code{NULL} (default): infection is dated from the Stage 1 \code{tinc}. A number, or
-a vector named by group (role): infection is dated this many days before the first infectious day
-(the known time from infection to detectable virus, from outside information such as challenge
-studies). See \code{infectious_window_from_curve()}.}
+a vector named by group (role): the (prior) mean time in days from infection to the first infectious
+(detectable) day, from outside information such as challenge studies. Infection is dated this many days
+before the first infectious day, which the samples and tests do inform. See
+\code{infectious_window_from_curve()}.}
 
-\item{infection_lag_sd}{Standard deviation (days) of normal noise added to the lag in every episode and
-draw, so that uncertainty about the lag is carried into Stage 2 (default 0 = fixed lag).}
+\item{infection_lag_sd}{Standard deviation (days) of the uncertainty about the group's mean lag; a number or
+a vector named by group (default 0 = lag known exactly). A mean lag is drawn from a normal distribution
+(truncated below at \code{infection_lag_min}) ONCE per call, i.e. once per Stage 1 draw, and is shared by
+all episodes of the group, so that this uncertainty reaches Stage 2 as population-level uncertainty and
+does not average out across episodes.}
+
+\item{infection_lag_ind_sd}{Standard deviation (days) of episode-to-episode variation of the lag around the
+group's mean lag (default 0).}
+
+\item{infection_lag_min}{Smallest lag allowed in days (default 0, which puts the infection on the first
+infectious day; use 1 for a biological lag, because the infection day itself is never infectious).}
 }
 \value{
 list(episode_timelines, episode_curves).
