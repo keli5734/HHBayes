@@ -130,12 +130,15 @@ Use dimnames(role_mixing_matrix) <- list(role_levels, role_levels). NULL for def
 \item{infectious_period}{How the infectious period is generated. \code{"gamma"} (default,
 original behaviour): Gamma(\code{infectious_shape}, \code{infectious_scale}) days, infectious
 (through \code{beta1}) from the day after infection, and the viral trajectory is cut at the end
-of that period. \code{"viral"}: infectious exactly while the viral load is detectable
-(log10 VL >= \code{detect_threshold_log10}, or Ct <= \code{detect_threshold_Ct}), from at least
-one day after infection until the trajectory falls below detection; both \code{beta1} and
-\code{beta2} act only on those days and \code{infectious_shape}/\code{infectious_scale} are
-ignored. Use \code{"viral"} to generate data that match the assumptions of the two-stage
-estimator (Stage 1 kinetics + \code{episode_timelines}).}
+of that period. \code{"viral"}: an infection episode IS the period during which the viral load is
+detectable (log10 VL >= \code{detect_threshold_log10}, or Ct <= \code{detect_threshold_Ct}); there is
+no separate infection and infectious period. The day of infection is the first detectable day
+(positive if tested that day), and the person contributes to the force of infection from the
+following day until the last detectable day; both \code{beta1} and \code{beta2} act only on those
+days and \code{infectious_shape}/\code{infectious_scale} are ignored. The viral parameters describe
+the whole trajectory; the part before the first detectable day is dropped. Use \code{"viral"} to
+generate data that match the assumptions of the two-stage estimator (Stage 1 kinetics +
+\code{episode_timelines}).}
 
 \item{max_shedding_days}{Horizon (days) over which the trajectory is evaluated when
 \code{infectious_period = "viral"}.}

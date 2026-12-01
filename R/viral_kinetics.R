@@ -1,5 +1,5 @@
 # =============================================================================
-# STAGE 1: viral kinetics + infection timing
+# STAGE 1: viral kinetics + the detectable period (infection episode) of every episode
 #
 #   prepare_kinetics_data()        build the Stage 1 Stan data from the observation table
 #   fit_viral_kinetics()           fit inst/stan/viral_kinetics.stan
@@ -39,39 +39,29 @@ kinetics_curve <- function(s, cp, vl_type) {
   }
 }
 
-#' Infectious window from an expected viral curve
+#' Detectable window of an episode from an expected viral curve
 #'
-#' The rule used to turn a Stage 1 trajectory into the days a person is infectious
+#' An infection episode is the period during which the viral load is detectable; there is no separate
+#' infection period and infectious period. For one Stage 1 trajectory this function returns that period
 #' (all days relative to the day of the first positive sample, which is day 0):
 #' \itemize{
-#'   \item the infectious period \strong{starts} the first day the expected curve is detectable
-#'     (Ct <= lod, or log10 VL >= lod), but not before the day after the last negative sample
-#'     before the first positive, and never after the first positive;
-#'   \item it \strong{ends} the last day the expected curve is detectable, but not after the day
-#'     before the first negative sample following the last positive, and never before the last
-#'     positive (observed positives are always included);
-#'   \item infection is \code{max(min_incub_days, round(tinc))} days before the first positive.
-#'     Infectiousness starts at least one day after infection, as in the simulator with
-#'     \code{infectious_period = "viral"}; the days in between are infected but not infectious.
+#'   \item it \strong{starts} (the first detectable day, which is the day of infection) the first day the
+#'     expected curve is detectable (Ct <= lod, or log10 VL >= lod), but not before the day after the
+#'     last negative sample before the first positive, and never after the first positive;
+#'   \item it \strong{ends} the last day the expected curve is detectable, but not after the day before
+#'     the first negative sample following the last positive, and never before the last positive
+#'     (observed positives are always included).
 #' }
-#' @param cp,tinc,vl_type,lod Curve parameters, days from infection to first positive, scale, threshold.
+#' @param cp,tinc,vl_type,lod Curve parameters, the Stage 1 offset between calendar days and the curve's
+#'   own time axis (it does not change the viral load on calendar days), scale, threshold.
 #' @param last_pos Day of the last positive sample (relative to the first positive).
 #' @param prev_neg,next_neg Days of the last negative before the first positive and the first negative
 #'   after the last positive (relative to the first positive); \code{NA} if none.
-#' @param min_incub_days Minimum days between infection and first positive (default 1, which matches
-#'   the simulator with \code{infectious_period = "viral"}).
 #' @param horizon_after Days after the last positive to search for the end of detectability.
-#' @param infection_lag \code{NULL} (default): infection is dated from the Stage 1 \code{tinc}
-#'   (\code{max(min_incub_days, round(tinc))} days before the first positive; \code{tinc} is only weakly
-#'   identified, so this is largely prior-driven). A number: infection is dated this many days
-#'   (at least 0; 0 puts the infection on the first infectious day) before the \strong{first infectious day} instead, i.e. the known time from infection to
-#'   detectable virus is used and the infectious start (which the samples do inform) sets the date.
-#' @return list(infection, start, end), days relative to the first positive.
+#' @return list(start, end), days relative to the first positive.
 #' @export
-infectious_window_from_curve <- function(cp, tinc, vl_type, lod, last_pos = 0,
-                                         prev_neg = NA, next_neg = NA,
-                                         min_incub_days = 1, horizon_after = 60,
-                                         infection_lag = NULL) {
+detectable_window_from_curve <- function(cp, tinc, vl_type, lod, last_pos = 0,
+                                         prev_neg = NA, next_neg = NA, horizon_after = 60) {
   grid <- seq(floor(-tinc) - 2, ceiling(last_pos) + horizon_after)
   mu   <- kinetics_curve(grid + tinc, cp, vl_type)
   det  <- if (vl_type == 0) mu <= lod else mu >= lod
@@ -84,15 +74,9 @@ infectious_window_from_curve <- function(cp, tinc, vl_type, lod, last_pos = 0,
   lower_ok <- if (is.na(prev_neg)) -Inf else prev_neg + 1
   upper_ok <- if (is.na(next_neg))  Inf else next_neg - 1
 
-  start <- min(max(start_c, lower_ok), 0)     # include the first positive
-  if (is.null(infection_lag)) {
-    inf_rel <- -max(min_incub_days, round(tinc))
-    start <- min(max(start, inf_rel + 1), 0)  # infectious from at least the day after infection
-  } else {
-    inf_rel <- start - max(0, round(infection_lag))   # infection a known lag before the first infectious day (0 = on that day)
-  }
-  end   <- max(min(end_c, upper_ok), last_pos)  # include the last positive
-  list(infection = inf_rel, start = start, end = end)
+  start <- min(max(start_c, lower_ok), 0)        # include the first positive
+  end   <- max(min(end_c, upper_ok), last_pos)   # include the last positive
+  list(start = start, end = end)
 }
 
 #' Prepare the Stage 1 (viral kinetics) data
@@ -348,6 +332,28 @@ kinetics_extract <- function(kin_fit) {
   rstan::extract(kin_fit$fit, pars = c("cp", "tinc", "grp_curve", "grp_tinc", "sigma_y"))
 }
 
+#' Days from the moment the viral curve crosses the detection limit to its peak
+#'
+#' Measured on the curve's own time axis, so it does not depend on the weakly identified offset between
+#' the curve and calendar days (\code{tinc}). The crossing and the peak are found on a fine grid (0.05 days).
+#' It is the quantity of the peak timing that the data identify, and it can be computed for the true curve
+#' of a simulation in the same way.
+#'
+#' @param cp Curve parameters (Ct: \code{(Cpeak, r, d, t_peak)}; log10 viral load:
+#'   \code{(v_p, t_p, lambda_g, lambda_d)}).
+#' @param vl_type 0 = Ct, 1 = log10 viral load.
+#' @param lod Detection limit on the native scale.
+#' @param grid Grid of days on the curve's own axis.
+#' @return Days from the first day the curve is detectable to its peak; \code{NA} if it is never detectable.
+#' @export
+peak_after_first_detectable <- function(cp, vl_type, lod, grid = seq(-30, 60, by = 0.05)) {
+  mu  <- kinetics_curve(grid, cp, vl_type)
+  det <- if (vl_type == 0) mu <= lod else mu >= lod
+  if (!any(det)) return(NA_real_)
+  peak <- if (vl_type == 0) grid[which.min(mu)] else grid[which.max(mu)]
+  peak - min(grid[det])
+}
+
 #' Group-level kinetic parameters from the Stage 1 fit
 #'
 #' @param kin_fit Output of \code{fit_viral_kinetics()}.
@@ -368,63 +374,41 @@ summarize_kinetics <- function(kin_fit, probs = c(0.025, 0.5, 0.975)) {
     q <- stats::quantile(ex$grp_tinc[, g], probs, names = FALSE)
     rows[[length(rows) + 1]] <- data.frame(group = kd$group_levels[g], parameter = "t_incub",
                                            median = q[2], lwr = q[1], upr = q[3])
+    pk <- vapply(seq_len(dim(ex$grp_curve)[1]),
+                 function(i) peak_after_first_detectable(ex$grp_curve[i, g, ], kd$vl_type, kd$lod), 0)
+    q <- stats::quantile(pk, probs, names = FALSE, na.rm = TRUE)
+    rows[[length(rows) + 1]] <- data.frame(group = kd$group_levels[g], parameter = "peak_after_first_detectable",
+                                           median = q[2], lwr = q[1], upr = q[3])
   }
   do.call(rbind, rows)
 }
 
-#' One Stage 1 posterior draw -> timelines for Stage 2
+#' One Stage 1 posterior draw -> episode timelines for Stage 2
 #'
-#' For draw \code{draw}, every episode gets its infection day, infectious start and end, and the
-#' expected viral value on each infectious day. Episodes not fitted in Stage 1 (too few samples)
-#' use the group-level trajectory and incubation from the same draw. Pass the result to
+#' An infection episode is the period during which the viral load is detectable (see
+#' \code{detectable_window_from_curve()}). For draw \code{draw}, every episode gets
+#' \itemize{
+#'   \item \code{date_infection}: its first detectable day, the day the person is infected as far as the
+#'     data can tell;
+#'   \item \code{date_infectious_start}: the day after. The hazard on a day is computed from the people
+#'     who were already infected before that day, so a person contributes to the force of infection from
+#'     the day after the first detectable day;
+#'   \item \code{date_infectious_end}: its last detectable day;
+#' }
+#' and the expected viral value on each contributing day (\code{episode_curves}). Episodes not fitted in
+#' Stage 1 (too few samples) use the group-level trajectory from the same draw. Pass the result to
 #' \code{prepare_stan_data(episode_timelines = , episode_curves = )}.
 #'
 #' @param kin_fit Output of \code{fit_viral_kinetics()}.
 #' @param draw Index of the posterior draw (1..number of post-warmup draws).
 #' @param ex Optional output of \code{kinetics_extract()} (pass it when looping over many draws).
-#' @param min_incub_days Minimum days between infection and the first positive (default 1, which
-#'   matches the simulator with \code{infectious_period = "viral"}).
-#' @param infection_lag \code{NULL} (default): infection is dated from the Stage 1 \code{tinc}. A number, or
-#'   a vector named by group (role): the (prior) mean time in days from infection to the first infectious
-#'   (detectable) day, from outside information such as challenge studies. Infection is dated this many days
-#'   before the first infectious day, which the samples and tests do inform. See
-#'   \code{infectious_window_from_curve()}.
-#' @param infection_lag_sd Standard deviation (days) of the uncertainty about the group's mean lag; a number or
-#'   a vector named by group (default 0 = lag known exactly). A mean lag is drawn from a normal distribution
-#'   (truncated below at \code{infection_lag_min}) ONCE per call, i.e. once per Stage 1 draw, and is shared by
-#'   all episodes of the group, so that this uncertainty reaches Stage 2 as population-level uncertainty and
-#'   does not average out across episodes.
-#' @param infection_lag_ind_sd Standard deviation (days) of episode-to-episode variation of the lag around the
-#'   group's mean lag (default 0).
-#' @param infection_lag_min Smallest lag allowed in days (default 0, which puts the infection on the first
-#'   infectious day; use 1 for a biological lag, because the infection day itself is never infectious).
 #' @return list(episode_timelines, episode_curves).
 #' @export
-kinetics_draw_to_timelines <- function(kin_fit, draw, ex = NULL, min_incub_days = 1,
-                                       infection_lag = NULL, infection_lag_sd = 0,
-                                       infection_lag_ind_sd = 0, infection_lag_min = 0) {
+kinetics_draw_to_timelines <- function(kin_fit, draw, ex = NULL) {
   kd <- kin_fit$data
   if (is.null(ex)) ex <- kinetics_extract(kin_fit)
   if (draw < 1 || draw > dim(ex$cp)[1]) stop("draw must be between 1 and ", dim(ex$cp)[1])
   eps <- kd$episodes
-
-  lag_by_group <- NULL                       # lag prior: one mean lag per group, drawn once for this Stage 1 draw
-  if (!is.null(infection_lag)) {
-    pick <- function(x, g, what) {
-      v <- if (!is.null(names(x))) unname(x[g]) else x[1]
-      if (length(v) != 1 || is.na(v))
-        stop(what, " has no value for group '", g, "'; give a single number or a vector named by group.")
-      v
-    }
-    rtnorm_lower <- function(m, s, lower) {  # normal(m, s) truncated below at `lower`
-      if (s <= 0) return(m)
-      p0 <- stats::pnorm((lower - m) / s)
-      m + s * stats::qnorm(stats::runif(1, min(p0, 1 - 1e-12), 1))
-    }
-    lag_by_group <- vapply(as.character(kd$group_levels), function(g)
-      rtnorm_lower(pick(infection_lag, g, "infection_lag"), pick(infection_lag_sd, g, "infection_lag_sd"),
-                   infection_lag_min - 0.5), numeric(1))
-  }
 
   tl <- vector("list", nrow(eps)); cv <- vector("list", nrow(eps))
   for (r in seq_len(nrow(eps))) {
@@ -438,21 +422,15 @@ kinetics_draw_to_timelines <- function(kin_fit, draw, ex = NULL, min_incub_days 
     last_rel <- as.numeric(e$last_pos_date - e$first_pos_date)
     prev_rel <- if (is.na(e$prev_neg_date)) NA else as.numeric(e$prev_neg_date - e$first_pos_date)
     next_rel <- if (is.na(e$next_neg_date)) NA else as.numeric(e$next_neg_date - e$first_pos_date)
-    lag_e <- NULL
-    if (!is.null(lag_by_group)) {
-      lag_e <- lag_by_group[[as.character(e$group)]]
-      if (infection_lag_ind_sd > 0) lag_e <- lag_e + stats::rnorm(1, 0, infection_lag_ind_sd)
-      lag_e <- max(infection_lag_min, round(lag_e))
-    }
-    w <- infectious_window_from_curve(cp, tinc, kd$vl_type, kd$lod, last_rel, prev_rel, next_rel,
-                                      min_incub_days, infection_lag = lag_e)
+    w <- detectable_window_from_curve(cp, tinc, kd$vl_type, kd$lod, last_rel, prev_rel, next_rel)
+    inf_start <- min(w$start + 1, w$end)            # contributes from the day after the first detectable day
     tl[[r]] <- data.frame(
       participantid = e$participantid, episode_id = e$episode_id,
-      date_infection        = e$first_pos_date + w$infection,
-      date_infectious_start = e$first_pos_date + w$start,
+      date_infection        = e$first_pos_date + w$start,
+      date_infectious_start = e$first_pos_date + inf_start,
       date_infectious_end   = e$first_pos_date + w$end,
       stringsAsFactors = FALSE)
-    d <- seq(w$start, w$end)
+    d <- seq(inf_start, w$end)
     cv[[r]] <- data.frame(
       participantid = e$participantid, episode_id = e$episode_id,
       date = e$first_pos_date + d,

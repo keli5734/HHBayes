@@ -27,6 +27,8 @@ prepare_stan_data(
   episode_curves = NULL,
   risk_window = c("observed", "study"),
   post_episode_risk = TRUE,
+  detect_threshold_log10 = 1e-06,
+  detect_threshold_Ct = 40,
   seed = 123
 )
 }
@@ -70,7 +72,9 @@ infection counts as time at risk.}
 
 \item{imputation_params}{List of parameters for mechanistic viral curves by role (used when no
 Stage 1 curve is available): Ct needs \code{Cpeak, r, d, t_peak}; log10 viral load needs
-\code{v_p, t_p, lambda_g, lambda_d}.}
+\code{v_p, t_p, lambda_g, lambda_d}. The curves are written in days since infection; an episode
+starts on its first detectable day (see \code{detect_threshold_log10}), so the curve is read from
+that day on.}
 
 \item{priors}{List of flexible priors (dist, params).}
 
@@ -78,8 +82,9 @@ Stage 1 curve is available): Ct needs \code{Cpeak, r, d, t_peak}; log10 viral lo
 guesses from the data (largest value above 15 means Ct); set it explicitly when known.}
 
 \item{episode_timelines}{Optional data frame with one row per episode:
-\code{participantid}, \code{episode_id}, \code{date_infection}, and optionally
-\code{date_infectious_start}, \code{date_infectious_end} (see
+\code{participantid}, \code{episode_id}, \code{date_infection} (the first detectable day), and
+optionally \code{date_infectious_start} (the first contributing day, normally the day after),
+\code{date_infectious_end} (the last detectable day) (see
 \code{kinetics_draw_to_timelines()}). Episodes missing from the table fall back to the
 random imputation (with a message).}
 
@@ -95,6 +100,10 @@ sample (they are susceptible again once protection has waned). If \code{FALSE}, 
 person's last episode is ignored, as in earlier versions; this overstates transmission rates by the
 share of person-time omitted, which is large when protection is short.}
 
+\item{detect_threshold_log10, detect_threshold_Ct}{Detection limits (log10 viral load >= limit, or
+Ct <= limit) used to find the first detectable day of the \code{imputation_params} curves. They
+must equal the limits of the simulator or the assay (defaults 1e-6 and 40).}
+
 \item{seed}{Integer. Random seed for reproducibility. Defaults to 123.}
 }
 \value{
@@ -103,12 +112,16 @@ A named list formatted for input to the Stan model. Besides the Stan data it car
 at-risk window) for diagnostics; both are dropped by \code{fit_household_model()}.
 }
 \description{
-Builds the data list for the household transmission model. Infection and
-infectious-period timing can come from two sources:
+Builds the data list for the household transmission model. An infection episode is the period
+during which the viral load is detectable: it starts on the first detectable day, which is the
+day of infection, and the person contributes to the force of infection from the following day
+until the last detectable day. There is no separate infection period and infectious period. The
+timing of an episode can come from two sources:
 \itemize{
-\item \strong{Random imputation} (default, \code{episode_timelines = NULL}): the infection
-day is drawn uniformly between the last negative and the first positive sample and the
-end of infectiousness between the last positive and the next negative.
+\item \strong{Random imputation} (default, \code{episode_timelines = NULL}): the first
+detectable day (infection day) is drawn uniformly between the day after the last negative
+and the first positive sample and the last detectable day between the last positive and
+the day before the next negative.
 \item \strong{Stage 1 draw} (\code{episode_timelines} supplied): timing comes from a posterior
 draw of the viral kinetics model (see \code{prepare_kinetics_data()},
 \code{fit_viral_kinetics()} and \code{kinetics_draw_to_timelines()}), so the negatives

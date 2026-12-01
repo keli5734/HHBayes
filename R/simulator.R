@@ -339,10 +339,13 @@ simulate_one_household_comm <- function(hh_id,
         current_status[j] <- 1
 
         if (infectious_period == "viral") {
-          # Infectious exactly while the viral load is detectable: the trajectory is
-          # computed over a long horizon, the person is infectious from the first to the
-          # last detectable day (never on the day of infection itself, s = 0), and
-          # recovers the day after the last detectable day.
+          # An infection episode IS the period during which the viral load is detectable:
+          # the trajectory is computed over a long horizon and kept from the first to the
+          # last detectable day. Day 1 of the episode is the first detectable day, which is
+          # the day of infection (positive on that day if tested). The person contributes to
+          # the force of infection from the day after (the hazard of a day is computed from
+          # the people infected before it) until the last detectable day, and recovers the
+          # day after the last detectable day.
           s_seq <- 0:max_shedding_days
           if (viral_testing == "viral load") {
             if (model_type == "ODE") {
@@ -358,15 +361,14 @@ simulate_one_household_comm <- function(hh_id,
             traj_full <- simulate_Ct_trajectory(s_seq, p$Cpeak, p$r, p$d, p$t_peak)
             detectable <- traj_full <= detect_threshold_Ct
           }
-          detectable[1] <- FALSE
           if (any(detectable)) {
-            s_start <- min(which(detectable)) - 1L
-            s_end   <- max(which(detectable)) - 1L
+            i1 <- min(which(detectable)); i2 <- max(which(detectable))
+            traj  <- traj_full[i1:i2]                          # episode day 1 = first detectable day = day of infection
+            dur_I <- length(traj)                              # recovers the day after the last detectable day
+            s_start <- if (dur_I >= 2L) 1L else NA_integer_    # first day contributing to the force of infection
           } else {
-            s_start <- NA_integer_; s_end <- 0L      # never detectable: never infectious
+            traj <- traj_full[1]; dur_I <- 1L; s_start <- NA_integer_   # never detectable: never infectious
           }
-          dur_I <- s_end + 1L
-          traj  <- traj_full[seq_len(min(length(traj_full), dur_I + 1L))]
         } else {
           dur_I <- pmax(1, ceiling(stats::rgamma(1, shape = infectious_shape, scale = infectious_scale)))
           s_start <- 1L
@@ -406,7 +408,6 @@ simulate_one_household_comm <- function(hh_id,
           is_pos <- FALSE
           if(viral_testing == "viral load") { if(val >= detect_threshold_log10) is_pos <- TRUE }
           else { if(val <= detect_threshold_Ct) is_pos <- TRUE }
-          if (infectious_period == "viral" && rel_day == 1) is_pos <- FALSE
           if(is_pos && is.na(detection_time[i])) {
             detection_time[i] <- t; household_detected <- TRUE
           }
@@ -465,14 +466,17 @@ simulate_one_household_comm <- function(hh_id,
     if(!is.null(hist)) {
       for(k in seq_along(hist)) {
         inf_t   <- hist[k]
-        inf_end <- if(k <= length(infectious_end_history[[i]])) infectious_end_history[[i]][k] else (inf_t + 10)
-        relevant_indices <- which(test_days >= inf_t & test_days <= inf_end)
+        inf_end <- if(k <= length(infectious_end_history[[i]])) infectious_end_history[[i]][k]
+                   else if (infectious_period == "viral") max_days + 1L else (inf_t + 10)
+        # Tests that belong to the episode carry its episode_id. With infectious_period = "viral" the episode is the
+        # detectable period, and inf_end is the first NON-detectable day: a negative test on that day is not part of it.
+        last_ep_day <- if (infectious_period == "viral") inf_end - 1L else inf_end
+        relevant_indices <- which(test_days >= inf_t & test_days <= last_ep_day)
 
         if(length(relevant_indices) > 0) {
           s_vals <- test_days[relevant_indices] - inf_t          # days since infection
           traj_k <- traj_history[[i]][[k]]
           ok <- (s_vals + 1) <= length(traj_k)
-          if (infectious_period == "viral") ok <- ok & s_vals >= 1   # never positive on the day of infection
           if (any(ok)) {
             vals_k <- traj_k[s_vals[ok] + 1]
             idx_k  <- relevant_indices[ok]
@@ -557,12 +561,15 @@ simulate_one_household_comm <- function(hh_id,
 #' @param infectious_period How the infectious period is generated. \code{"gamma"} (default,
 #'   original behaviour): Gamma(\code{infectious_shape}, \code{infectious_scale}) days, infectious
 #'   (through \code{beta1}) from the day after infection, and the viral trajectory is cut at the end
-#'   of that period. \code{"viral"}: infectious exactly while the viral load is detectable
-#'   (log10 VL >= \code{detect_threshold_log10}, or Ct <= \code{detect_threshold_Ct}), from at least
-#'   one day after infection until the trajectory falls below detection; both \code{beta1} and
-#'   \code{beta2} act only on those days and \code{infectious_shape}/\code{infectious_scale} are
-#'   ignored. Use \code{"viral"} to generate data that match the assumptions of the two-stage
-#'   estimator (Stage 1 kinetics + \code{episode_timelines}).
+#'   of that period. \code{"viral"}: an infection episode IS the period during which the viral load is
+#'   detectable (log10 VL >= \code{detect_threshold_log10}, or Ct <= \code{detect_threshold_Ct}); there is
+#'   no separate infection and infectious period. The day of infection is the first detectable day
+#'   (positive if tested that day), and the person contributes to the force of infection from the
+#'   following day until the last detectable day; both \code{beta1} and \code{beta2} act only on those
+#'   days and \code{infectious_shape}/\code{infectious_scale} are ignored. The viral parameters describe
+#'   the whole trajectory; the part before the first detectable day is dropped. Use \code{"viral"} to
+#'   generate data that match the assumptions of the two-stage estimator (Stage 1 kinetics +
+#'   \code{episode_timelines}).
 #' @param max_shedding_days Horizon (days) over which the trajectory is evaluated when
 #'   \code{infectious_period = "viral"}.
 #'

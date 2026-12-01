@@ -2,18 +2,9 @@
 % Please edit documentation in R/viral_kinetics.R
 \name{kinetics_draw_to_timelines}
 \alias{kinetics_draw_to_timelines}
-\title{One Stage 1 posterior draw -> timelines for Stage 2}
+\title{One Stage 1 posterior draw -> episode timelines for Stage 2}
 \usage{
-kinetics_draw_to_timelines(
-  kin_fit,
-  draw,
-  ex = NULL,
-  min_incub_days = 1,
-  infection_lag = NULL,
-  infection_lag_sd = 0,
-  infection_lag_ind_sd = 0,
-  infection_lag_min = 0
-)
+kinetics_draw_to_timelines(kin_fit, draw, ex = NULL)
 }
 \arguments{
 \item{kin_fit}{Output of \code{fit_viral_kinetics()}.}
@@ -21,34 +12,22 @@ kinetics_draw_to_timelines(
 \item{draw}{Index of the posterior draw (1..number of post-warmup draws).}
 
 \item{ex}{Optional output of \code{kinetics_extract()} (pass it when looping over many draws).}
-
-\item{min_incub_days}{Minimum days between infection and the first positive (default 1, which
-matches the simulator with \code{infectious_period = "viral"}).}
-
-\item{infection_lag}{\code{NULL} (default): infection is dated from the Stage 1 \code{tinc}. A number, or
-a vector named by group (role): the (prior) mean time in days from infection to the first infectious
-(detectable) day, from outside information such as challenge studies. Infection is dated this many days
-before the first infectious day, which the samples and tests do inform. See
-\code{infectious_window_from_curve()}.}
-
-\item{infection_lag_sd}{Standard deviation (days) of the uncertainty about the group's mean lag; a number or
-a vector named by group (default 0 = lag known exactly). A mean lag is drawn from a normal distribution
-(truncated below at \code{infection_lag_min}) ONCE per call, i.e. once per Stage 1 draw, and is shared by
-all episodes of the group, so that this uncertainty reaches Stage 2 as population-level uncertainty and
-does not average out across episodes.}
-
-\item{infection_lag_ind_sd}{Standard deviation (days) of episode-to-episode variation of the lag around the
-group's mean lag (default 0).}
-
-\item{infection_lag_min}{Smallest lag allowed in days (default 0, which puts the infection on the first
-infectious day; use 1 for a biological lag, because the infection day itself is never infectious).}
 }
 \value{
 list(episode_timelines, episode_curves).
 }
 \description{
-For draw \code{draw}, every episode gets its infection day, infectious start and end, and the
-expected viral value on each infectious day. Episodes not fitted in Stage 1 (too few samples)
-use the group-level trajectory and incubation from the same draw. Pass the result to
+An infection episode is the period during which the viral load is detectable (see
+\code{detectable_window_from_curve()}). For draw \code{draw}, every episode gets
+\itemize{
+\item \code{date_infection}: its first detectable day, the day the person is infected as far as the
+data can tell;
+\item \code{date_infectious_start}: the day after. The hazard on a day is computed from the people
+who were already infected before that day, so a person contributes to the force of infection from
+the day after the first detectable day;
+\item \code{date_infectious_end}: its last detectable day;
+}
+and the expected viral value on each contributing day (\code{episode_curves}). Episodes not fitted in
+Stage 1 (too few samples) use the group-level trajectory from the same draw. Pass the result to
 \code{prepare_stan_data(episode_timelines = , episode_curves = )}.
 }

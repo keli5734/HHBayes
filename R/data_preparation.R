@@ -61,12 +61,16 @@
 
 #' Prepare Data for Stan Model
 #'
-#' Builds the data list for the household transmission model. Infection and
-#' infectious-period timing can come from two sources:
+#' Builds the data list for the household transmission model. An infection episode is the period
+#' during which the viral load is detectable: it starts on the first detectable day, which is the
+#' day of infection, and the person contributes to the force of infection from the following day
+#' until the last detectable day. There is no separate infection period and infectious period. The
+#' timing of an episode can come from two sources:
 #' \itemize{
-#'   \item \strong{Random imputation} (default, \code{episode_timelines = NULL}): the infection
-#'     day is drawn uniformly between the last negative and the first positive sample and the
-#'     end of infectiousness between the last positive and the next negative.
+#'   \item \strong{Random imputation} (default, \code{episode_timelines = NULL}): the first
+#'     detectable day (infection day) is drawn uniformly between the day after the last negative
+#'     and the first positive sample and the last detectable day between the last positive and
+#'     the day before the next negative.
 #'   \item \strong{Stage 1 draw} (\code{episode_timelines} supplied): timing comes from a posterior
 #'     draw of the viral kinetics model (see \code{prepare_kinetics_data()},
 #'     \code{fit_viral_kinetics()} and \code{kinetics_draw_to_timelines()}), so the negatives
@@ -109,7 +113,12 @@
 #'   share of person-time omitted, which is large when protection is short.
 #' @param imputation_params List of parameters for mechanistic viral curves by role (used when no
 #'   Stage 1 curve is available): Ct needs \code{Cpeak, r, d, t_peak}; log10 viral load needs
-#'   \code{v_p, t_p, lambda_g, lambda_d}.
+#'   \code{v_p, t_p, lambda_g, lambda_d}. The curves are written in days since infection; an episode
+#'   starts on its first detectable day (see \code{detect_threshold_log10}), so the curve is read from
+#'   that day on.
+#' @param detect_threshold_log10,detect_threshold_Ct Detection limits (log10 viral load >= limit, or
+#'   Ct <= limit) used to find the first detectable day of the \code{imputation_params} curves. They
+#'   must equal the limits of the simulator or the assay (defaults 1e-6 and 40).
 #' @param model_type String, either "empirical" or "ODE".
 #' @param ODE_params_list List of ODE parameters (beta, delta, etc.) by role.
 #' @param delta Numeric. Household size scaling parameter.
@@ -119,8 +128,9 @@
 #' @param viral_scale "auto", "log10" or "Ct". The scale of the viral measurements. "auto"
 #'   guesses from the data (largest value above 15 means Ct); set it explicitly when known.
 #' @param episode_timelines Optional data frame with one row per episode:
-#'   \code{participantid}, \code{episode_id}, \code{date_infection}, and optionally
-#'   \code{date_infectious_start}, \code{date_infectious_end} (see
+#'   \code{participantid}, \code{episode_id}, \code{date_infection} (the first detectable day), and
+#'   optionally \code{date_infectious_start} (the first contributing day, normally the day after),
+#'   \code{date_infectious_end} (the last detectable day) (see
 #'   \code{kinetics_draw_to_timelines()}). Episodes missing from the table fall back to the
 #'   random imputation (with a message).
 #' @param episode_curves Optional long data frame (\code{participantid}, \code{episode_id},
@@ -157,12 +167,14 @@ prepare_stan_data <- function(df_clean,
                               imputation_params = NULL,
                               priors = list(),
 
-
+                              # --- NEW: viral scale, Stage 1 timing, at-risk windows ---
                               viral_scale = c("auto", "log10", "Ct"),
                               episode_timelines = NULL,
                               episode_curves = NULL,
                               risk_window = c("observed", "study"),
                               post_episode_risk = TRUE,
+                              detect_threshold_log10 = 1e-6,
+                              detect_threshold_Ct = 40,
 
                               seed = 123) {
 
@@ -353,7 +365,7 @@ prepare_stan_data <- function(df_clean,
         possible_ends <- seq(from = last_pos_date, to = upper_bound - 1, by = "day")
         T_resolved_new <- if(length(possible_ends) > 1) sample(possible_ends, 1) else last_pos_date
 
-        T_inf_start <- T_inf_new
+        T_inf_start <- min(T_inf_new + 1, T_resolved_new)   # contributes from the day after the first detectable day
       }
 
       # A reinfection cannot precede recovery from the previous episode. (An infection
@@ -533,6 +545,13 @@ prepare_stan_data <- function(df_clean,
   calc_curve_val <- function(t, p, is_ct) {
     if (is_ct) get_theoretical_ct(t, p) else get_theoretical_vl(t, p)
   }
+  # The role curves are written in days since infection, but an episode starts on its first
+  # DETECTABLE day (the day of infection in this package), so the curve is read from that day on.
+  first_detectable_shift <- function(vals, is_ct) {
+    det <- if (is_ct) vals <= detect_threshold_Ct else vals >= detect_threshold_log10
+    if (any(det)) as.integer(min(which(det)) - 1L) else 0L
+  }
+  S_GRID <- 0:60
 
   for (i in seq_len(N)) {
     row <- df_model_full[i, ]
@@ -557,7 +576,7 @@ prepare_stan_data <- function(df_clean,
       if (is_ct_data) {
         p_params <- imputation_params[[p_role]]
         if(is.null(p_params)) p_params <- list(Cpeak=33, r=1.5, d=1.2, t_peak=5)
-        imputed_vals <- calc_curve_val(t_vals, p_params, TRUE)
+        imputed_vals <- calc_curve_val(t_vals + first_detectable_shift(calc_curve_val(S_GRID, p_params, TRUE), TRUE), p_params, TRUE)
 
         # B. Viral Load Data
       } else {
@@ -573,15 +592,16 @@ prepare_stan_data <- function(df_clean,
           }
           p_vec <- unlist(current_ode_params[[p_role]])
           max_t <- max(t_vals)
-          traj <- solve_ode_trajectory(duration_days = max_t + 2, params = p_vec)
-          traj_indices <- t_vals + 1
+          traj <- solve_ode_trajectory(duration_days = max_t + 62, params = p_vec)
+          sh <- first_detectable_shift(traj[seq_len(min(length(traj), length(S_GRID)))], FALSE)
+          traj_indices <- t_vals + sh + 1
           imputed_vals <- rep(NA_real_, length(t_vals))
           ok <- traj_indices >= 1 & traj_indices <= length(traj)
           imputed_vals[ok] <- traj[traj_indices[ok]]
         } else {
           p_params <- imputation_params[[p_role]]
           if(is.null(p_params)) p_params <- list(v_p=5, t_p=4, lambda_g=2.8, lambda_d=1.0)
-          imputed_vals <- calc_curve_val(t_vals, p_params, FALSE)
+          imputed_vals <- calc_curve_val(t_vals + first_detectable_shift(calc_curve_val(S_GRID, p_params, FALSE), FALSE), p_params, FALSE)
         }
       }
 
