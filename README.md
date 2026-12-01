@@ -489,13 +489,7 @@ Inert parameters are still *sampled* internally (from a neutral pinning prior)
 but never mistaken for estimates, because they are removed from `print(fit)` and
 `rstan::extract(fit)`.
 
-> **Do not pass your own `pars`/`include`** unless you want to take over
-> parameter selection entirely — doing so disables the automatic dropping and the
-> inert parameters will reappear in the output. To keep *everything* for
-> debugging, use `fit_household_model(stan_input, drop_inert = FALSE)`.
-
-**Without Stage 1.** If your data have only positive/negative results, or you want a quick fit, call `prepare_stan_data()` without `episode_timelines`. Infection days are then drawn uniformly between the last negative and the first positive test, the end of infectiousness between the last positive and the next negative test, and viral loads on untested days come from the role-specific curves in `imputation_params`. This is a single imputation, so the uncertainty in infection timing is not propagated.
-
+ 
 ### Step 11: Visualize Results
 
 ```r
@@ -510,8 +504,6 @@ plot_household_timeline(chains, stan_inputs[[1]], target_hh_id = 11)
 ```
 
 A household member is a candidate source only on days inside their infectious window. With simulated data, compare the reconstructed sources with the true infectors in `sim_res$hh_df$infected_by`.
-
-> **Interpreting role multipliers.** Susceptibility (`phi`) of one group and infectivity (`kappa`) of another are separated only through variation in who lives with whom. When most households have the same composition, the data mainly determine their products (how likely an infected person of one group is to infect a person of another), and the individual multipliers and `beta1` are less well identified. Households of varied composition, and transmission that is mostly viral-load driven (`beta1` small relative to `beta2`), make them easier to separate.
 
 ---
 
