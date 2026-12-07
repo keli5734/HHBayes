@@ -23,7 +23,8 @@ plot_household_timeline(
 
 \item{start_date_str}{Character. Study start date in "YYYY-MM-DD" format. Defaults to "2024-10-08".}
 
-\item{prob_cutoff}{Numeric. Minimum transmission probability to display. Defaults to 0.}
+\item{prob_cutoff}{Numeric. Minimum transmission probability to display. Defaults to 0.
+If \code{trans_df} has the columns \code{prob_lo} and \code{prob_hi}, the label of every link also shows that interval.}
 
 \item{plot_width}{Numeric. Width of the plot in inches. Defaults to 11.}
 

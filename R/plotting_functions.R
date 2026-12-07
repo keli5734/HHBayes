@@ -362,6 +362,7 @@ reconstruct_transmission_chains <- function(fit = NULL,
 #' @param target_hh_id Integer. The household ID to plot.
 #' @param start_date_str Character. Study start date in "YYYY-MM-DD" format. Defaults to "2024-10-08".
 #' @param prob_cutoff Numeric. Minimum transmission probability to display. Defaults to 0.
+#'   If \code{trans_df} has the columns \code{prob_lo} and \code{prob_hi}, the label of every link also shows that interval.
 #' @param plot_width Numeric. Width of the plot in inches. Defaults to 11.
 #' @param plot_height Numeric. Height of the plot in inches. Defaults to 7.
 #'
@@ -535,6 +536,13 @@ plot_household_timeline <- function(trans_df, stan_data, target_hh_id,
     "Community" = "black"
   )
 
+  # label: the probability, and its interval when trans_df has the columns prob_lo and prob_hi
+  has_ci <- all(c("prob_lo", "prob_hi") %in% names(all_edges))
+  all_edges$lbl_text <- if (has_ci) {
+    sprintf("%s\n(%s-%s)", scales::percent(all_edges$prob, accuracy = 1), scales::percent(all_edges$prob_lo, accuracy = 1),
+            scales::percent(all_edges$prob_hi, accuracy = 1))
+  } else scales::percent(all_edges$prob, accuracy = .1)
+
   all_edges <- all_edges %>%
     dplyr::mutate(alpha_val = dplyr::case_when(
       prob <= 0.5 ~ 0.5,
@@ -559,7 +567,7 @@ plot_household_timeline <- function(trans_df, stan_data, target_hh_id,
     # Layer 1: Background Box
     geom_label(data = all_edges,
                aes(x = lbl_x, y = lbl_y,
-                   label = scales::percent(prob, accuracy = .1),
+                   label = lbl_text,
                    alpha = alpha_val),
                color = NA,
                fill = "white",
@@ -569,7 +577,7 @@ plot_household_timeline <- function(trans_df, stan_data, target_hh_id,
     # Layer 2: Text
     geom_text(data = all_edges,
               aes(x = lbl_x, y = lbl_y,
-                  label = scales::percent(prob, accuracy = .1),
+                  label = lbl_text,
                   color = source_role,
                   alpha = alpha_val),
               size = 7.5) +
