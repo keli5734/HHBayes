@@ -131,7 +131,7 @@ fit_household_model <- function(stan_data,
       inert_pars,
       "log_phi_by_role_raw", "log_kappa_by_role_raw",
       "log_beta1", "log_beta2", "log_alpha_comm",
-      "g_curve_est", "V_term_calc"
+      "g_curve_est"
     ))
     call_args$include <- FALSE
   }
